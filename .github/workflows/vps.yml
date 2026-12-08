@@ -22,10 +22,20 @@ jobs:
     timeout-minutes: 359
 
     env:
-      VPS_USER:     ${{ secrets.VPS_USER     || 'luffy' }}
-      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD || 'luffy@123' }}
+      VPS_USER: ${{ secrets.VPS_USER || 'luffy' }}
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+      BORE_VERSION: v0.5.0
+      BORE_SERVER: bore.pub
+      BORE_CONTROL_PORT: 7835
 
     steps:
+      - name: Require VPS password secret
+        run: |
+          if [ -z "${VPS_PASSWORD}" ]; then
+            echo "❌ Missing secret VPS_PASSWORD. Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -50,22 +60,50 @@ jobs:
 
       - name: Start bore SSH tunnel
         run: |
-          echo "Downloading bore..."
-          curl -sL https://github.com/ekzhang/bore/releases/download/v0.5.0/bore-v0.5.0-x86_64-unknown-linux-musl.tar.gz | tar -xz
+          set -euo pipefail
+
+          echo "Downloading bore ${BORE_VERSION}..."
+          curl -fsSL "https://github.com/ekzhang/bore/releases/download/${BORE_VERSION}/bore-${BORE_VERSION}-x86_64-unknown-linux-musl.tar.gz" | tar -xz
           chmod +x bore
 
+          echo "Checking ${BORE_SERVER}:${BORE_CONTROL_PORT} reachability..."
+          REACHABLE=0
+          for attempt in 1 2 3 4 5 6; do
+            if timeout 8 bash -c "</dev/tcp/${BORE_SERVER}/${BORE_CONTROL_PORT}" 2>/dev/null; then
+              echo "✅ ${BORE_SERVER}:${BORE_CONTROL_PORT} reachable (attempt ${attempt})"
+              REACHABLE=1
+              break
+            fi
+            echo "⚠️ Attempt ${attempt} failed, retrying in 10s..."
+            sleep 10
+          done
+
+          if [ "$REACHABLE" -ne 1 ]; then
+            echo "❌ ${BORE_SERVER}:${BORE_CONTROL_PORT} unreachable after retries."
+            echo "The public bore relay may be down or blocking GitHub runner IPs."
+            exit 1
+          fi
+
           echo "Starting bore tunnel on port 22..."
-          nohup ./bore local 22 --to bore.pub > bore.log 2>&1 &
+          nohup ./bore local 22 --to "${BORE_SERVER}" > bore.log 2>&1 &
+          echo $! > bore.pid
           disown || true
 
           sleep 6
           echo "=== bore log ==="
           cat bore.log
 
+          if ! kill -0 "$(cat bore.pid)" 2>/dev/null; then
+            echo "❌ bore process exited early."
+            exit 1
+          fi
+
       - name: Display connection information
         run: |
+          set -uo pipefail
+
           BORE_PORT=""
-          for i in $(seq 1 10); do
+          for i in $(seq 1 15); do
             BORE_PORT=$(sed -n 's/.*listening at bore\.pub:\([0-9]*\).*/\1/p' bore.log | head -n1)
             [ -n "$BORE_PORT" ] && break
             sleep 2
@@ -84,7 +122,7 @@ jobs:
           echo "  Public Host  : bore.pub"
           echo "  Public Port  : $BORE_PORT"
           echo "  Username     : $VPS_USER"
-          echo "  Password     : $VPS_PASSWORD"
+          echo "  Password     : (stored in secrets, not printed)"
           echo ""
           echo "  Connect with :"
           echo "    ssh -p $BORE_PORT $VPS_USER@bore.pub"
