@@ -1,0 +1,100 @@
+name: 🖥️ Free GitHub VPS - SSH + bore
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_hours:
+        description: '⏱️ Session Duration (hours)'
+        required: true
+        default: '6'
+        type: choice
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '4'
+          - '5'
+          - '6'
+
+jobs:
+  vps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 359
+
+    env:
+      VPS_USER:     ${{ secrets.VPS_USER     || 'luffy' }}
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD || 'luffy@123' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Maximize Build Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Run setup
+        run: |
+          chmod +x ./setup.sh ./verify.sh
+          ./setup.sh
+
+      - name: Run verify
+        run: ./verify.sh
+
+      - name: Start bore SSH tunnel
+        run: |
+          echo "Downloading bore..."
+          curl -sL https://github.com/ekzhang/bore/releases/download/v0.5.0/bore-v0.5.0-x86_64-unknown-linux-musl.tar.gz | tar -xz
+          chmod +x bore
+
+          echo "Starting bore tunnel on port 22..."
+          nohup ./bore local 22 --to bore.pub > bore.log 2>&1 &
+          disown || true
+
+          sleep 6
+          echo "=== bore log ==="
+          cat bore.log
+
+      - name: Display connection information
+        run: |
+          BORE_PORT=""
+          for i in $(seq 1 10); do
+            BORE_PORT=$(sed -n 's/.*listening at bore\.pub:\([0-9]*\).*/\1/p' bore.log | head -n1)
+            [ -n "$BORE_PORT" ] && break
+            sleep 2
+          done
+
+          if [ -z "$BORE_PORT" ]; then
+            echo "❌ Could not determine bore port. Bore log:"
+            cat bore.log
+            exit 1
+          fi
+
+          echo ""
+          echo "=================================================="
+          echo "🟢  VPS IS READY"
+          echo "=================================================="
+          echo "  Public Host  : bore.pub"
+          echo "  Public Port  : $BORE_PORT"
+          echo "  Username     : $VPS_USER"
+          echo "  Password     : $VPS_PASSWORD"
+          echo ""
+          echo "  Connect with :"
+          echo "    ssh -p $BORE_PORT $VPS_USER@bore.pub"
+          echo "=================================================="
+          echo ""
+
+      - name: Keep VPS Alive
+        run: |
+          HOURS=${{ github.event.inputs.session_hours }}
+          SLEEP_SECS=$((HOURS * 3600 - 300))
+          [ "$SLEEP_SECS" -gt 21500 ] && SLEEP_SECS=21500
+          echo "Keeping VPS alive for ~${HOURS}h (${SLEEP_SECS}s)..."
+          sleep "$SLEEP_SECS"
